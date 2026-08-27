@@ -20,7 +20,8 @@ class RemedHeteroGNN(nn.Module):
     def __init__(self, num_patients: int, num_meds: int, embed_dim: int = 64, hidden_dim: int = 32, out_dim: int = 16):
         super().__init__()
         self.patient_emb = nn.Embedding(num_patients, embed_dim)
-        self.med_emb = nn.Embedding(num_meds, embed_dim)
+        # Utiliser uniquement med_proj pour correspondre exactement au state_dict
+        self.med_proj = nn.Linear(num_meds, embed_dim)
 
         self.conv1 = HeteroConv({
             ('patient', 'a_prescrit', 'medicament'): SAGEConv((-1, -1), hidden_dim),
@@ -122,10 +123,11 @@ class ModelService:
             state_dict = torch.load(full_weights_path, map_location=self.device)
             
             # Validation dynamique des dimensions à partir du checkpoint si disponible
+# Validation dynamique des dimensions à partir du checkpoint
             if "patient_emb.weight" in state_dict:
                 num_patients = state_dict["patient_emb.weight"].shape[0]
-            if "med_emb.weight" in state_dict:
-                num_meds = state_dict["med_emb.weight"].shape[0]
+            if "med_proj.weight" in state_dict:
+                num_meds = state_dict["med_proj.weight"].shape[1]
 
             self.model = RemedHeteroGNN(
                 num_patients=num_patients,
@@ -272,7 +274,7 @@ def predict_batch(payload: BatchPredictionRequest):
         with torch.no_grad():
             x_initial_dict = {
                 'patient': service.model.patient_emb.weight,
-                'medicament': service.model.med_emb.weight,
+                'medicament': service.model.med_proj.weight.t(),
             }
             z_dict = service.model.encode(x_initial_dict, service.data_bidirect.edge_index_dict)
 

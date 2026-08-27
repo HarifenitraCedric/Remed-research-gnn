@@ -1,0 +1,7 @@
+{
+    "total_ordonnances": 128,
+    "total_meds_db": 14,
+    "couverture_medicaments_pct": 100.0,
+    "couverture_ordonnances_100_pct": 100.0,
+    "meds_manquants": {}
+}

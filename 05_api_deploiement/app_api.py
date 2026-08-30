@@ -14,14 +14,14 @@ from torch_geometric.nn import HeteroConv, SAGEConv
 
 
 # =====================================================================
-# 1. Architecture RemedHeteroGNN
+# 1. Architecture RemedHeteroGNN (Corrigée pour med_emb)
 # =====================================================================
 class RemedHeteroGNN(nn.Module):
     def __init__(self, num_patients: int, num_meds: int, embed_dim: int = 64, hidden_dim: int = 32, out_dim: int = 16):
         super().__init__()
         self.patient_emb = nn.Embedding(num_patients, embed_dim)
-        # Utiliser uniquement med_proj pour correspondre exactement au state_dict
-        self.med_proj = nn.Linear(num_meds, embed_dim)
+        # Emploi de nn.Embedding pour correspondre à "med_emb.weight" dans state_dict
+        self.med_emb = nn.Embedding(num_meds, embed_dim)
 
         self.conv1 = HeteroConv({
             ('patient', 'a_prescrit', 'medicament'): SAGEConv((-1, -1), hidden_dim),
@@ -72,74 +72,79 @@ class ModelService:
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     def load_artifacts(
-            self,
-            weights_path: str = "remed_gnn_weights.pt",
-            mappings_path: str = "mappings_remed.json",
-            graphe_path: str = "graphe_heterogene_complet.pt"
-        ):
-            base_dir = Path(__file__).resolve().parent
+        self,
+        weights_path: str = "remed_gnn_weights.pt",
+        mappings_path: str = "mappings_remed.json",
+        graphe_path: str = "graphe_heterogene_complet.pt"
+    ):
+        base_dir = Path(__file__).resolve().parent
 
-            full_mappings_path = base_dir / mappings_path
-            full_weights_path = base_dir / weights_path
-            full_graphe_path = base_dir / graphe_path
+        full_mappings_path = base_dir / mappings_path
+        full_weights_path = base_dir / weights_path
+        full_graphe_path = base_dir / graphe_path
 
-            if not full_mappings_path.exists():
-                raise FileNotFoundError(f"Fichier de mappings introuvable : {full_mappings_path}")
-            if not full_weights_path.exists():
-                raise FileNotFoundError(f"Fichier de poids introuvable : {full_weights_path}")
-            if not full_graphe_path.exists():
-                raise FileNotFoundError(f"Fichier de graphe introuvable : {full_graphe_path}")
+        if not full_mappings_path.exists():
+            raise FileNotFoundError(f"Fichier de mappings introuvable : {full_mappings_path}")
+        if not full_weights_path.exists():
+            raise FileNotFoundError(f"Fichier de poids introuvable : {full_weights_path}")
+        if not full_graphe_path.exists():
+            raise FileNotFoundError(f"Fichier de graphe introuvable : {full_graphe_path}")
 
-            # 1. Chargement du dictionnaire JSON
-            with open(full_mappings_path, "r", encoding="utf-8") as f:
-                self.mappings = json.load(f)
+        # 1. Chargement du dictionnaire JSON
+        with open(full_mappings_path, "r", encoding="utf-8") as f:
+            self.mappings = json.load(f)
 
-            self.med_to_idx = self.mappings.get("med_to_idx", {})
-            self.idx_to_class = self.mappings.get("idx_to_class", {})
-            self.cis_to_med = self.mappings.get("cis_to_med", {})
-            metadata = self.mappings.get("metadata", {})
+        self.med_to_idx = self.mappings.get("med_to_idx", {})
+        self.idx_to_class = self.mappings.get("idx_to_class", {})
+        self.cis_to_med = self.mappings.get("cis_to_med", {})
+        metadata = self.mappings.get("metadata", {})
 
-            # 2. Chargement de la structure du graphe
-            data = torch.load(full_graphe_path, weights_only=False)
+        # 2. Chargement de la structure du graphe
+        data = torch.load(full_graphe_path, weights_only=False)
 
-            # Extraire les dimensions EXACTES avant la transformation bidirectionnelle
-            raw_num_patients = data['patient'].num_nodes if 'patient' in data.node_types else None
-            raw_num_meds = data['medicament'].num_nodes if 'medicament' in data.node_types else None
+        # Extraire les dimensions EXACTES avant la transformation bidirectionnelle
+        raw_num_patients = data['patient'].num_nodes if 'patient' in data.node_types else None
+        raw_num_meds = data['medicament'].num_nodes if 'medicament' in data.node_types else None
 
-            self.data_bidirect = T.ToUndirected()(data).to(self.device)
+        self.data_bidirect = T.ToUndirected()(data).to(self.device)
 
-            self.ansm_edges_set = set()
-            edge_type = ('medicament', 'interagit_avec', 'medicament')
-            if edge_type in data.edge_index_dict:
-                edges = data.edge_index_dict[edge_type]
-                for u, v in zip(edges[0].tolist(), edges[1].tolist()):
-                    self.ansm_edges_set.add((min(u, v), max(u, v)))
+        self.ansm_edges_set = set()
+        edge_type = ('medicament', 'interagit_avec', 'medicament')
+        if edge_type in data.edge_index_dict:
+            edges = data.edge_index_dict[edge_type]
+            for u, v in zip(edges[0].tolist(), edges[1].tolist()):
+                self.ansm_edges_set.add((min(u, v), max(u, v)))
 
-            # 3. Résolution robuste du nombre de nœuds pour l'instanciation du modèle
-            num_patients = metadata.get("num_patients") or raw_num_patients or 27
-            num_meds = metadata.get("num_medicaments") or raw_num_meds or 215
+        # 3. Résolution robuste du nombre de nœuds pour l'instanciation du modèle
+        num_patients = metadata.get("num_patients") or raw_num_patients or 27
+        num_meds = metadata.get("num_medicaments") or raw_num_meds or 215
 
-            # Chargement de la structure du state_dict pour validation
-            state_dict = torch.load(full_weights_path, map_location=self.device)
-            
-            # Validation dynamique des dimensions à partir du checkpoint si disponible
-# Validation dynamique des dimensions à partir du checkpoint
-            if "patient_emb.weight" in state_dict:
-                num_patients = state_dict["patient_emb.weight"].shape[0]
-            if "med_proj.weight" in state_dict:
-                num_meds = state_dict["med_proj.weight"].shape[1]
+        # Chargement de la structure du state_dict pour validation
+        state_dict = torch.load(full_weights_path, map_location=self.device)
 
-            self.model = RemedHeteroGNN(
-                num_patients=num_patients,
-                num_meds=num_meds,
-                embed_dim=64,
-                hidden_dim=32,
-                out_dim=16
-            )
+        # Validation dynamique des dimensions à partir du checkpoint
+        if "patient_emb.weight" in state_dict:
+            num_patients = state_dict["patient_emb.weight"].shape[0]
+        if "med_emb.weight" in state_dict:
+            num_meds = state_dict["med_emb.weight"].shape[0]
 
-            self.model.load_state_dict(state_dict)
-            self.model.to(self.device)
-            self.model.eval()
+        # Fixer les graines aléatoires pour garantir le déterminisme strict
+        seed = 42
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+
+        self.model = RemedHeteroGNN(
+            num_patients=num_patients,
+            num_meds=num_meds,
+            embed_dim=64,
+            hidden_dim=32,
+            out_dim=16
+        )
+
+        self.model.load_state_dict(state_dict)
+        self.model.to(self.device)
+        self.model.eval()  # Désactive les couches Dropout et BatchNorm
 
     def resolve_med_index(self, identifier: str) -> int:
         clean_id = str(identifier).strip().upper()
@@ -169,7 +174,7 @@ class ModelService:
 
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Médicament / Code ATC '{identifier}' introuvable dans le dictionnaire du modèle GNN."
+            detail=f"Médicament / Code CIS '{identifier}' introuvable dans le dictionnaire du modèle GNN."
         )
 
 
@@ -183,6 +188,7 @@ service = ModelService()
 async def lifespan(app: FastAPI):
     try:
         service.load_artifacts()
+        print("[INFO] Modèle et artéfacts chargés avec succès.")
     except Exception as e:
         print(f"[ERREUR] Échec du chargement des artéfacts : {e}")
     yield
@@ -270,11 +276,13 @@ def predict_batch(payload: BatchPredictionRequest):
             erreurs.append({"paire": m, "erreur": e.detail})
 
     interactions = []
+    paires = []
+    
     if len(indices) >= 2:
         with torch.no_grad():
             x_initial_dict = {
                 'patient': service.model.patient_emb.weight,
-                'medicament': service.model.med_proj.weight.t(),
+                'medicament': service.model.med_emb.weight,  # Utilise med_emb au lieu de med_proj
             }
             z_dict = service.model.encode(x_initial_dict, service.data_bidirect.edge_index_dict)
 
@@ -286,25 +294,25 @@ def predict_batch(payload: BatchPredictionRequest):
             logits = service.model.decode(z_dict['medicament'], edge_label_index)
             probs = F.softmax(logits, dim=-1)
 
-        for (i, j), p in zip(paires, probs):
-            predicted_class_id = int(torch.argmax(p).item())
-            class_probs = {
-                service.idx_to_class.get(str(k), f"classe_{k}"): round(float(p[k].item()), 4)
-                for k in range(len(p))
-            }
-            idx_1 = indices[i]
-            idx_2 = indices[j]
-            pair_key = (min(idx_1, idx_2), max(idx_1, idx_2))
-            is_ansm_certified = pair_key in service.ansm_edges_set
+            for (i, j), p in zip(paires, probs):
+                predicted_class_id = int(torch.argmax(p).item())
+                class_probs = {
+                    service.idx_to_class.get(str(k), f"classe_{k}"): round(float(p[k].item()), 4)
+                    for k in range(len(p))
+                }
+                idx_1 = indices[i]
+                idx_2 = indices[j]
+                pair_key = (min(idx_1, idx_2), max(idx_1, idx_2))
+                is_ansm_certified = pair_key in service.ansm_edges_set
 
-            interactions.append(PredictionResponse(
-                code_cis_1=meds_valides[i],
-                code_cis_2=meds_valides[j],
-                class_id=predicted_class_id,
-                niveau_gravite=service.idx_to_class.get(str(predicted_class_id), f"classe_{predicted_class_id}"),
-                probabilities=class_probs,
-                is_ansm=is_ansm_certified
-            ))
+                interactions.append(PredictionResponse(
+                    code_cis_1=meds_valides[i],
+                    code_cis_2=meds_valides[j],
+                    class_id=predicted_class_id,
+                    niveau_gravite=service.idx_to_class.get(str(predicted_class_id), f"classe_{predicted_class_id}"),
+                    probabilities=class_probs,
+                    is_ansm=is_ansm_certified
+                ))
 
     max_score = 0.0
     for inter in interactions:
@@ -323,4 +331,5 @@ def predict_batch(payload: BatchPredictionRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8080, reload=True)
+    # Unreload=False pour bloquer toute re-initialisation dynamique pendant le runtime
+    uvicorn.run("app_api:app", host="127.0.0.1", port=8080, reload=False)

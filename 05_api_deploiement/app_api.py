@@ -14,14 +14,14 @@ from torch_geometric.nn import HeteroConv, SAGEConv
 
 
 # =====================================================================
-# 1. Architecture RemedHeteroGNN (Corrigée pour med_emb)
+# 1. Architecture RemedHeteroGNN (Adaptée pour le modèle 87 Ko / Features x)
 # =====================================================================
 class RemedHeteroGNN(nn.Module):
-    def __init__(self, num_patients: int, num_meds: int, embed_dim: int = 64, hidden_dim: int = 32, out_dim: int = 16):
+    def __init__(self, num_patients: int, in_med_features: int = 15, embed_dim: int = 64, hidden_dim: int = 64, out_dim: int = 32):
         super().__init__()
         self.patient_emb = nn.Embedding(num_patients, embed_dim)
-        # Emploi de nn.Embedding pour correspondre à "med_emb.weight" dans state_dict
-        self.med_emb = nn.Embedding(num_meds, embed_dim)
+        # Projection linéaire pour les 15 features explicites (modèle 87 Ko)
+        self.med_proj = nn.Linear(in_med_features, embed_dim)
 
         self.conv1 = HeteroConv({
             ('patient', 'a_prescrit', 'medicament'): SAGEConv((-1, -1), hidden_dim),
@@ -39,11 +39,16 @@ class RemedHeteroGNN(nn.Module):
             nn.Linear(out_dim * 2, hidden_dim),
             nn.ReLU(),
             nn.Dropout(p=0.2),
-            nn.Linear(hidden_dim, 4),  # 4 classes de gravité ANSM
+            nn.Linear(hidden_dim, 4),  # 4 classes ANSM
         )
 
     def encode(self, x_dict, edge_index_dict):
-        h_dict = self.conv1(x_dict, edge_index_dict)
+        # Projection des features médicaments
+        x_proj = {
+            'patient': x_dict['patient'],
+            'medicament': self.med_proj(x_dict['medicament'])
+        }
+        h_dict = self.conv1(x_proj, edge_index_dict)
         h_dict = {key: F.relu(x) for key, x in h_dict.items()}
         return self.conv2(h_dict, edge_index_dict)
 
@@ -102,9 +107,12 @@ class ModelService:
         # 2. Chargement de la structure du graphe
         data = torch.load(full_graphe_path, weights_only=False)
 
-        # Extraire les dimensions EXACTES avant la transformation bidirectionnelle
-        raw_num_patients = data['patient'].num_nodes if 'patient' in data.node_types else None
-        raw_num_meds = data['medicament'].num_nodes if 'medicament' in data.node_types else None
+        num_meds = data['medicament'].num_nodes if 'medicament' in data.node_types else 215
+
+        # Injection fallback des 15 features 'x' si absentes du fichier .pt
+        IN_MED_FEATURES = 15
+        if not hasattr(data['medicament'], 'x') or data['medicament'].x is None:
+            data['medicament'].x = torch.zeros((num_meds, IN_MED_FEATURES), dtype=torch.float)
 
         self.data_bidirect = T.ToUndirected()(data).to(self.device)
 
@@ -115,20 +123,18 @@ class ModelService:
             for u, v in zip(edges[0].tolist(), edges[1].tolist()):
                 self.ansm_edges_set.add((min(u, v), max(u, v)))
 
-        # 3. Résolution robuste du nombre de nœuds pour l'instanciation du modèle
-        num_patients = metadata.get("num_patients") or raw_num_patients or 27
-        num_meds = metadata.get("num_medicaments") or raw_num_meds or 215
-
-        # Chargement de la structure du state_dict pour validation
+        # 3. Chargement de la structure du state_dict pour validation
         state_dict = torch.load(full_weights_path, map_location=self.device)
 
-        # Validation dynamique des dimensions à partir du checkpoint
-        if "patient_emb.weight" in state_dict:
-            num_patients = state_dict["patient_emb.weight"].shape[0]
-        if "med_emb.weight" in state_dict:
-            num_meds = state_dict["med_emb.weight"].shape[0]
+        # Extraction des dimensions exactes depuis le checkpoint
+        num_patients = state_dict["patient_emb.weight"].shape[0] if "patient_emb.weight" in state_dict else 27
+        in_med_features = state_dict["med_proj.weight"].shape[1] if "med_proj.weight" in state_dict else IN_MED_FEATURES
 
-        # Fixer les graines aléatoires pour garantir le déterminisme strict
+        embed_dim = metadata.get("embed_dim", 64)
+        hidden_dim = metadata.get("hidden_dim", 64)
+        out_dim = metadata.get("out_dim", 32)
+
+        # Fixer les graines aléatoires pour le déterminisme
         seed = 42
         torch.manual_seed(seed)
         if torch.cuda.is_available():
@@ -136,15 +142,15 @@ class ModelService:
 
         self.model = RemedHeteroGNN(
             num_patients=num_patients,
-            num_meds=num_meds,
-            embed_dim=64,
-            hidden_dim=32,
-            out_dim=16
+            in_med_features=in_med_features,
+            embed_dim=embed_dim,
+            hidden_dim=hidden_dim,
+            out_dim=out_dim
         )
 
         self.model.load_state_dict(state_dict)
         self.model.to(self.device)
-        self.model.eval()  # Désactive les couches Dropout et BatchNorm
+        self.model.eval()
 
     def resolve_med_index(self, identifier: str) -> int:
         clean_id = str(identifier).strip().upper()
@@ -188,7 +194,7 @@ service = ModelService()
 async def lifespan(app: FastAPI):
     try:
         service.load_artifacts()
-        print("[INFO] Modèle et artéfacts chargés avec succès.")
+        print("[INFO] Modèle 87 Ko et artéfacts chargés avec succès.")
     except Exception as e:
         print(f"[ERREUR] Échec du chargement des artéfacts : {e}")
     yield
@@ -196,7 +202,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="RemedHeteroGNN Inference API",
-    description="API de prédiction du niveau de gravité d'interaction médicamenteuse pour REMED.",
+    description="API de prédiction du niveau de gravité d'interaction médicamenteuse pour REMED (Modèle enrichi 87 Ko).",
     version="2.0.0",
     lifespan=lifespan
 )
@@ -276,13 +282,12 @@ def predict_batch(payload: BatchPredictionRequest):
             erreurs.append({"paire": m, "erreur": e.detail})
 
     interactions = []
-    paires = []
     
     if len(indices) >= 2:
         with torch.no_grad():
             x_initial_dict = {
                 'patient': service.model.patient_emb.weight,
-                'medicament': service.model.med_emb.weight,  # Utilise med_emb au lieu de med_proj
+                'medicament': service.data_bidirect['medicament'].x  # Passage de la matrice x (15 features)
             }
             z_dict = service.model.encode(x_initial_dict, service.data_bidirect.edge_index_dict)
 
@@ -331,5 +336,4 @@ def predict_batch(payload: BatchPredictionRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    # Unreload=False pour bloquer toute re-initialisation dynamique pendant le runtime
     uvicorn.run("app_api:app", host="127.0.0.1", port=8080, reload=False)

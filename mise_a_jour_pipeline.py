@@ -156,7 +156,7 @@ print(f"\nMapping détecté : {mapping_detecte}\n")
 # ---------------------------------------------------------------------------
 # 3. Alignement des médicaments depuis medications.csv (179 codes ATC)
 # ---------------------------------------------------------------------------
-meds_df = lire_csv_safe("medications.csv")
+meds_df = lire_csv_safe("medication_plus_tard.csv")
 atc_codes = meds_df['code_atc'].dropna().astype(str).str.strip().str.upper().unique()
 atc_codes = sorted([code for code in atc_codes if code and code != 'NAN'])
 

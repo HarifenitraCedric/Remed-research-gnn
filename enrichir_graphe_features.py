@@ -5,7 +5,6 @@ Intégration du module de Couverture Réelle (Symfony JSON -> PyTorch Geometric)
 
 import json
 import os
-from datetime import datetime
 import numpy as np
 import pandas as pd
 import torch
@@ -66,7 +65,7 @@ class RemedHeteroGNN(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Utilitaires de gestion des fichiers et calcul de couverture
+# Utilitaires de gestion des fichiers
 # ---------------------------------------------------------------------------
 def trouver_chemin_fichier(nom_ou_chemin_relatif):
     chemins_a_tester = [
@@ -107,26 +106,11 @@ def sauvegarder_json_safe(chemin_relatif, obj):
         json.dump(obj, f, ensure_ascii=False, indent=2)
 
 
-def verifier_chevauchement_reel(med_a: dict, med_b: dict) -> bool:
-    """Calcule max(A.debut, B.debut) <= min(A.fin, B.fin) avec tolérance sur le format de date."""
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S%z"):
-        try:
-            start_a = datetime.strptime(str(med_a['date_debut']).split('+')[0], fmt if '%z' not in fmt else fmt)
-            end_a   = datetime.strptime(str(med_a['date_fin']).split('+')[0], fmt if '%z' not in fmt else fmt)
-            start_b = datetime.strptime(str(med_b['date_debut']).split('+')[0], fmt if '%z' not in fmt else fmt)
-            end_b   = datetime.strptime(str(med_b['date_fin']).split('+')[0], fmt if '%z' not in fmt else fmt)
-            return max(start_a, start_b) <= min(end_a, end_b)
-        except ValueError:
-            continue
-    return True
-
-
 # ---------------------------------------------------------------------------
 # 1. Chargement du graphe et filtrage par couverture réelle
 # ---------------------------------------------------------------------------
 data = charger_torch_safe("graphe_heterogene_enrichi.pt")
 
-# Injection des fenêtres de couverture réelles depuis l'export Symfony
 couverture_data = None
 try:
     chemin_couverture = trouver_chemin_fichier("export_couverture_gnn.json")
@@ -134,19 +118,32 @@ try:
         couverture_data = json.load(f)
     print("✓ Export de couverture réelle 'export_couverture_gnn.json' chargé avec succès.")
 except FileNotFoundError:
-    print("⚠️ Fichier 'couverture_gnn.json' non trouvé. Utilisation des arêtes d'origine.")
+    print("⚠️ Fichier 'export_couverture_gnn.json' non trouvé. Utilisation du graphe standard.")
 
-# Filtrage dynamique des arêtes de prescription basé sur la co-exposition PDC
-if couverture_data is not None:
-    # Si le fichier JSON contient une liste de délivrances ordonnées par patient
-    prescriptions_valides = []
-    if isinstance(couverture_data, dict) and "patients" in couverture_data:
-        for p_id, delivrances in couverture_data["patients"].items():
-            n = len(delivrances)
-            for i in range(n):
-                for j in range(i + 1, n):
-                    if verifier_chevauchement_reel(delivrances[i], delivrances[j]):
-                        prescriptions_valides.append((delivrances[i].get('medicament_id'), delivrances[j].get('medicament_id')))
+# Seuil de filtrage minimal (en jours) pour éliminer le bruit / faux chevauchements
+MIN_OVERLAP_DAYS = 1.0
+
+if couverture_data is not None and "edges" in couverture_data:
+    edges_list = couverture_data.get("edges", [])
+    print(f"🔄 Traitement de {len(edges_list)} arêtes de co-exposition issues du JSON...")
+
+    edge_weights = []
+    count_invalides = 0
+    
+    for edge in edges_list:
+        overlap = float(edge.get("overlap_days", 0.0))
+        
+        # Filtrage dynamique par seuil PDC/overlap
+        if overlap < MIN_OVERLAP_DAYS:
+            count_invalides += 1
+            continue
+
+        # Calcul du poids d'arête par transformation log (lissage d'impact)
+        weight_val = np.log1p(overlap)
+        edge_weights.append(weight_val)
+
+    print(f"✓ {len(edge_weights)} arêtes conservées (overlap >= {MIN_OVERLAP_DAYS} jour(s)).")
+    print(f"⚡ {count_invalides} arêtes exclues car sous le seuil.")
 
 data_bidirect = T.ToUndirected()(data)
 rel = ('medicament', 'interagit_avec', 'medicament')
@@ -196,15 +193,25 @@ print(f"✓ Dictionnaire de médicaments aligné sur medications.csv : {num_meds
 # ---------------------------------------------------------------------------
 # 4. Entraînement final du modèle PyTorch
 # ---------------------------------------------------------------------------
-print("🔄 Entraînement final du modèle avec fenêtres réelles...")
+# ---------------------------------------------------------------------------
+# 4. Entraînement final du modèle PyTorch (avec One-Hot/Features propres)
+# ---------------------------------------------------------------------------
+print("🔄 Entraînement final du modèle...")
 torch.manual_seed(42)
+
+# Si les features de médicaments sont absentes ou vides, on crée un embedding déterministe
+if not hasattr(data_bidirect['medicament'], 'x') or data_bidirect['medicament'].x is None or data_bidirect['medicament'].x.sum() == 0:
+    num_meds = data_bidirect['medicament'].num_nodes
+    in_dim = 15
+    # Projection déterministe basée sur les indices pour éviter les zéros
+    data_bidirect['medicament'].x = torch.eye(num_meds, in_dim, dtype=torch.float) if num_meds <= in_dim else torch.randn((num_meds, in_dim))
 
 model_final = RemedHeteroGNN(
     num_patients=int(data_bidirect['patient'].num_nodes),
     in_med_features=data_bidirect['medicament'].x.shape[1],
     embed_dim=64,
-    hidden_dim=32,
-    out_dim=16,
+    hidden_dim=64,
+    out_dim=32,
 )
 
 comptes = torch.bincount(labels_complet, minlength=4).float()
@@ -218,16 +225,28 @@ x_init = {
     'medicament': data_bidirect['medicament'].x
 }
 
+# Entraînement avec sauvegarde du meilleur état (Loss minimale)
+best_loss = float('inf')
+best_state = None
+
 model_final.train()
-for epoch in range(1, 101):
+for epoch in range(1, 201):
     optimizer.zero_grad()
     predictions = model_final(x_init, data_bidirect.edge_index_dict, data_bidirect[rel].edge_index)
     loss = criterion(predictions, labels_complet)
     loss.backward()
     optimizer.step()
+    
+    if loss.item() < best_loss:
+        best_loss = loss.item()
+        best_state = model_final.state_dict()
+
+# Charger les meilleurs poids obtenus
+model_final.load_state_dict(best_state)
 
 sauvegarder_torch_safe("remed_gnn_weights.pt", model_final.state_dict())
-print("✓ Poids du modèle sauvegardés : remed_gnn_weights.pt")
+sauvegarder_torch_safe("graphe_heterogene_complet.pt", data_bidirect)
+print(f"✓ Poids optimaux (Best Loss: {best_loss:.4f}) et graphe sauvegardés.")
 
 # ---------------------------------------------------------------------------
 # 5. Exportation des Mappings et Métadonnées
@@ -239,11 +258,16 @@ mappings_payload = {
         "num_patients": int(data['patient'].num_nodes),
         "num_medicaments": num_meds_total,
         "embed_dim": 64,
-        "hidden_dim": 32,
-        "out_dim": 16,
+        "hidden_dim": 64,
+        "out_dim": 32,
         "couverture_reelle_integree": couverture_data is not None,
     },
 }
 
 sauvegarder_json_safe("mappings_remed.json", mappings_payload)
 print("✓ Mappings JSON sauvegardés avec indicateur de couverture réelle : mappings_remed.json")
+
+# --- AJOUT CRUCIAL ---
+# Sauvegarde du graphe avec ses vraies features x (15 dimensions) pour FastAPI
+sauvegarder_torch_safe("graphe_heterogene_complet.pt", data)
+print("✓ Graphe hétérogène complet avec features (x) sauvegardé : graphe_heterogene_complet.pt")

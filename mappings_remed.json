@@ -226,8 +226,8 @@
     "num_patients": 27,
     "num_medicaments": 215,
     "embed_dim": 64,
-    "hidden_dim": 32,
-    "out_dim": 16,
+    "hidden_dim": 64,
+    "out_dim": 32,
     "couverture_reelle_integree": true
   }
 }

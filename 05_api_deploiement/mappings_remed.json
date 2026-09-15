@@ -220,13 +220,15 @@
     "0": "a_prendre_en_compte",
     "1": "association_deconseillee",
     "2": "contre_indication",
-    "3": "precaution_emploi"
+    "3": "precaution_emploi",
+    "4": "aucune_interaction"
   },
   "metadata": {
-    "num_patients": 26,
+    "num_patients": 27,
     "num_medicaments": 215,
     "embed_dim": 64,
-    "hidden_dim": 32,
-    "out_dim": 16
+    "hidden_dim": 64,
+    "out_dim": 32,
+    "couverture_reelle_integree": true
   }
 }

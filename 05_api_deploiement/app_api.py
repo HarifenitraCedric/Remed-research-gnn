@@ -39,7 +39,7 @@ class RemedHeteroGNN(nn.Module):
             nn.Linear(out_dim * 2, hidden_dim),
             nn.ReLU(),
             nn.Dropout(p=0.2),
-            nn.Linear(hidden_dim, 4),  # 4 classes ANSM
+            nn.Linear(hidden_dim, 5),  # 4 classes ANSM
         )
 
     def encode(self, x_dict, edge_index_dict):
@@ -218,11 +218,10 @@ class PredictionRequest(BaseModel):
 class PredictionResponse(BaseModel):
     code_cis_1: str
     code_cis_2: str
-    class_id: int = Field(..., description="Index de la classe prédite (0, 1, 2, 3)")
-    niveau_gravite: str = Field(..., description="Libellé de la gravité (ex: 'contre_indication')")
-    probabilities: Dict[str, float] = Field(..., description="Probabilités pour chacune des 4 classes")
+    class_id: int = Field(..., description="Index de la classe prédite (0, 1, 2, 3 ou 4 pour 'aucune interaction')")  # <--- Modifié
+    niveau_gravite: str = Field(..., description="Libellé de la gravité (ex: 'contre_indication' ou 'aucune_interaction')")  # <--- Modifié
+    probabilities: Dict[str, float] = Field(..., description="Probabilités pour chacune des 5 classes")  # <--- Modifié
     is_ansm: bool = Field(False, description="Vrai si l'interaction est issue du thésaurus ANSM, Faux si prédiction GNN pure")
-
 class BatchPredictionRequest(BaseModel):
     medicaments: List[str] = Field(
         ..., 
@@ -255,6 +254,7 @@ POIDS_GRAVITE = {
     "association_deconseillee": 7.0,
     "precaution_emploi": 4.0,
     "a_prendre_en_compte": 2.0,
+    "aucune_interaction": 0.0,
 }
 
 @app.post("/predict-batch", response_model=BatchPredictionResponse)

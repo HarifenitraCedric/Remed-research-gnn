@@ -74,6 +74,8 @@ class ModelService:
         self.idx_to_class: Dict[str, str] = {}
         self.cis_to_med: Dict[str, str] = {}
         self.ansm_edges_set: set = set()
+        self.ansm_severity: Dict = {}
+        self.graph_file: str = ""
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     def load_artifacts(
@@ -104,24 +106,59 @@ class ModelService:
         self.cis_to_med = self.mappings.get("cis_to_med", {})
         metadata = self.mappings.get("metadata", {})
 
-        # 2. Chargement de la structure du graphe
-        data = torch.load(full_graphe_path, weights_only=False)
+        # 2. Chargement du graphe -- il DOIT contenir les features x (15 colonnes)
+        #    apprises a l'entrainement. Un repli sur des zeros rend tous les
+        #    medicaments identiques (sortie quasi constante) : on refuse de demarrer.
+        candidats = []
+        env_graph = os.environ.get("REMED_GRAPH")
+        if env_graph:
+            candidats.append(env_graph)
+        candidats += [graphe_path, "graphe_heterogene_complet_avec_negatifs.pt"]
+        data, diagnostics = None, []
+        for nom in dict.fromkeys(candidats):
+            chemin = Path(nom) if Path(nom).is_absolute() else base_dir / nom
+            if not chemin.exists():
+                diagnostics.append(f"{nom}: introuvable")
+                continue
+            d = torch.load(chemin, weights_only=False)
+            x = getattr(d['medicament'], 'x', None) if 'medicament' in d.node_types else None
+            if x is None:
+                diagnostics.append(f"{nom}: PAS de features x")
+                continue
+            if float(x.float().std(dim=0).mean()) < 1e-6:
+                diagnostics.append(f"{nom}: features x constantes (inutilisables)")
+                continue
+            data = d
+            self.graph_file = str(chemin.name)
+            break
+        if data is None:
+            raise RuntimeError(
+                "Aucun graphe avec features medicaments valides. Fichiers testes -> "
+                + " | ".join(diagnostics)
+                + ". Utilisez le graphe produit par enrichir_graphe_features_corrige.py "
+                  "(ou definissez REMED_GRAPH)."
+            )
 
-        num_meds = data['medicament'].num_nodes if 'medicament' in data.node_types else 215
-
-        # Injection fallback des 15 features 'x' si absentes du fichier .pt
-        IN_MED_FEATURES = 15
-        if not hasattr(data['medicament'], 'x') or data['medicament'].x is None:
-            data['medicament'].x = torch.zeros((num_meds, IN_MED_FEATURES), dtype=torch.float)
+        # Aretes de message passing : on retire les negatifs (5e colonne) s'il y en a
+        et = ('medicament', 'interagit_avec', 'medicament')
+        self.ansm_severity = {}
+        if et in data.edge_types:
+            ei = data[et].edge_index
+            attr = getattr(data[et], 'edge_attr', None)
+            keep = torch.ones(ei.size(1), dtype=torch.bool)
+            if attr is not None and attr.dim() == 2 and attr.size(1) >= 5:
+                keep = attr[:, 4] == 0
+            for k in torch.nonzero(keep).flatten().tolist():
+                u, v = int(ei[0, k]), int(ei[1, k])
+                sev = int(torch.argmax(attr[k, :4]).item()) if attr is not None and attr.dim() == 2 else None
+                self.ansm_severity[(min(u, v), max(u, v))] = sev
+            if not bool(keep.all()):
+                data[et].edge_index = ei[:, keep]
+                data[et].edge_attr = attr[keep]
 
         self.data_bidirect = T.ToUndirected()(data).to(self.device)
-
-        self.ansm_edges_set = set()
-        edge_type = ('medicament', 'interagit_avec', 'medicament')
-        if edge_type in data.edge_index_dict:
-            edges = data.edge_index_dict[edge_type]
-            for u, v in zip(edges[0].tolist(), edges[1].tolist()):
-                self.ansm_edges_set.add((min(u, v), max(u, v)))
+        self.ansm_edges_set = set(self.ansm_severity.keys())
+        IN_MED_FEATURES = data['medicament'].x.shape[1]
 
         # 3. Chargement de la structure du state_dict pour validation
         state_dict = torch.load(full_weights_path, map_location=self.device)
@@ -130,6 +167,10 @@ class ModelService:
         num_patients = state_dict["patient_emb.weight"].shape[0] if "patient_emb.weight" in state_dict else 27
         in_med_features = state_dict["med_proj.weight"].shape[1] if "med_proj.weight" in state_dict else IN_MED_FEATURES
 
+        if in_med_features != IN_MED_FEATURES:
+            raise RuntimeError(
+                f"Poids entraines avec {in_med_features} features, graphe fourni avec {IN_MED_FEATURES}."
+            )
         embed_dim = metadata.get("embed_dim", 64)
         hidden_dim = metadata.get("hidden_dim", 64)
         out_dim = metadata.get("out_dim", 32)
@@ -222,6 +263,9 @@ class PredictionResponse(BaseModel):
     niveau_gravite: str = Field(..., description="Libellé de la gravité (ex: 'contre_indication' ou 'aucune_interaction')")  # <--- Modifié
     probabilities: Dict[str, float] = Field(..., description="Probabilités pour chacune des 5 classes")  # <--- Modifié
     is_ansm: bool = Field(False, description="Vrai si l'interaction est issue du thésaurus ANSM, Faux si prédiction GNN pure")
+    source: str = Field("gnn", description="'ansm' (gravité du thésaurus) ou 'gnn' (suggestion du modèle)")
+    gnn_probabilities: Optional[Dict[str, float]] = Field(None, description="Sortie brute du GNN (toujours renseignée)")
+    gnn_reliable: bool = Field(False, description="Faux si la distribution du GNN est quasi plate (confiance max < 0.5)")
 class BatchPredictionRequest(BaseModel):
     medicaments: List[str] = Field(
         ..., 
@@ -245,7 +289,9 @@ def health_check():
     return {
         "status": "healthy" if is_ready else "degraded",
         "model_loaded": service.model is not None,
-        "device": str(service.device)
+        "device": str(service.device),
+        "graph_file": service.graph_file,
+        "nb_aretes_ansm": len(service.ansm_edges_set)
     }
 
 
@@ -309,6 +355,21 @@ def predict_batch(payload: BatchPredictionRequest):
                 idx_2 = indices[j]
                 pair_key = (min(idx_1, idx_2), max(idx_1, idx_2))
                 is_ansm_certified = pair_key in service.ansm_edges_set
+                gnn_probs = dict(class_probs)
+                gnn_reliable = float(p.max().item()) >= 0.5
+
+                sev_idx = service.ansm_severity.get(pair_key) if is_ansm_certified else None
+                if sev_idx is not None:
+                    # Paire certifiee : la gravite vient du thesaurus ANSM (verite symbolique),
+                    # pas des probabilites du GNN.
+                    predicted_class_id = sev_idx
+                    class_probs = {
+                        service.idx_to_class.get(str(k), f"classe_{k}"): (1.0 if k == sev_idx else 0.0)
+                        for k in range(len(p))
+                    }
+                    source = "ansm"
+                else:
+                    source = "gnn"
 
                 interactions.append(PredictionResponse(
                     code_cis_1=meds_valides[i],
@@ -316,11 +377,16 @@ def predict_batch(payload: BatchPredictionRequest):
                     class_id=predicted_class_id,
                     niveau_gravite=service.idx_to_class.get(str(predicted_class_id), f"classe_{predicted_class_id}"),
                     probabilities=class_probs,
-                    is_ansm=is_ansm_certified
+                    is_ansm=is_ansm_certified,
+                    source=source,
+                    gnn_probabilities=gnn_probs,
+                    gnn_reliable=gnn_reliable,
                 ))
 
     max_score = 0.0
     for inter in interactions:
+        if not inter.is_ansm:   # le score officiel ne vient que du certifie ANSM
+            continue
         pair_score = sum(POIDS_GRAVITE.get(lbl, 0.0) * prob for lbl, prob in inter.probabilities.items())
         if pair_score > max_score:
             max_score = pair_score
@@ -336,4 +402,4 @@ def predict_batch(payload: BatchPredictionRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app_api:app", host="127.0.0.1", port=8080, reload=False)
+    uvicorn.run("app_api:app", host="127.0.0.1", port=8888, reload=False)

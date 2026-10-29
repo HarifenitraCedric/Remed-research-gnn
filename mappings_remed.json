@@ -229,6 +229,7 @@
     "embed_dim": 64,
     "hidden_dim": 64,
     "out_dim": 32,
-    "couverture_reelle_integree": true
+    "n_features": 307,
+    "features": "atc_hierarchique_4_niveaux"
   }
 }

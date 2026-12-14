@@ -1,0 +1,29 @@
+{
+  "pipeline_version": "2026-knowledge-graph-v1",
+  "input": "/home/cedric/RMD/remed-research-gnn/01_mapping_atc/export_remed_avec_atc.csv",
+  "interaction_source": "/home/cedric/RMD/remed-research-gnn/02_interactions_ansm/interactions_ansm.csv",
+  "coverage_interval": "[date_debut_reel, date_fin_reel[",
+  "default_coverage_days": 30.0,
+  "coverage_sources": {
+    "posologie_reelle": 404,
+    "duration_days_fallback": 151,
+    "default_30_days": 58
+  },
+  "compact_graph": {
+    "nodes": 120,
+    "edges": 194
+  },
+  "knowledge_graph": {
+    "nodes": 906,
+    "edges": 4629
+  },
+  "patients": 26,
+  "drugs": 94,
+  "ansm_interaction_pairs": 263,
+  "alerts": 24,
+  "assumptions": [
+    "La couverture calculée à partir de la posologie suppose une prise conforme.",
+    "Une durée absente ou non positive est remplacée par 30 jours et marquée hypothese_faible.",
+    "Une interaction absente du thésaurus ANSM ne doit pas être interprétée comme une preuve d'absence."
+  ]
+}

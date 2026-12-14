@@ -230,6 +230,17 @@
     "hidden_dim": 64,
     "out_dim": 32,
     "n_features": 307,
-    "features": "atc_hierarchique_4_niveaux"
+    "architecture": "symmetric_residual_v1",
+    "temperature": 1.739828109741211,
+    "training_version": "2026-gnn-validation-v3",
+    "deployment_seed": 42,
+    "best_epoch": 55,
+    "message_graph": "train_only",
+    "features": "atc_hierarchique_4_niveaux",
+    "negative_label_semantics": "absent_du_thesaurus_ansm",
+    "artifact_sha256": {
+      "remed_gnn_weights.pt": "92a8de8b4a205d818f32930e251a9f946387da37acd1dbcfeec73e3e9693f4e5",
+      "graphe_gnn_deploiement.pt": "56a9be40eb4b6280ab6dac6681ee797d2480fbdb6765007d07f7b4ebda379888"
+    }
   }
 }

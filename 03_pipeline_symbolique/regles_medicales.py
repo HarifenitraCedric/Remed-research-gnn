@@ -15,8 +15,11 @@ remplacées par les sources externes confirmées (§9 du cadrage) :
 """
 
 import re
-import numpy as np
+from pathlib import Path
+
 import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # ---------------------------------------------------------------------------
 # Base de connaissances (À REMPLACER par ATC/BDPM + Thésaurus ANSM)
@@ -42,9 +45,13 @@ def _charger_interactions_ansm():
     (construite par construire_interactions_ansm.py, 32 382 paires réelles).
     Retombe sur un dictionnaire minimal si le fichier n'est pas présent,
     pour que le reste du pipeline continue de fonctionner en dégradé."""
-    try:
-        df = pd.read_csv("interactions_ansm.csv")
-    except FileNotFoundError:
+    candidats = [
+        PROJECT_ROOT / "02_interactions_ansm" / "interactions_ansm.csv",
+        Path(__file__).resolve().parent / "interactions_ansm.csv",
+        Path.cwd() / "interactions_ansm.csv",
+    ]
+    chemin = next((p for p in candidats if p.exists()), None)
+    if chemin is None:
         return {
             ("A12CB01", "J01AA02"): {
                 "titre": "[DANGER] Interaction (fallback, thésaurus non chargé)",
@@ -52,6 +59,8 @@ def _charger_interactions_ansm():
                 "gravite": "association_deconseillee",
             }
         }
+
+    df = pd.read_csv(chemin)
 
     LIBELLES_GRAVITE = {
         "contre_indication": "[CONTRE-INDICATION]",
@@ -61,7 +70,7 @@ def _charger_interactions_ansm():
     }
     resultat = {}
     for _, row in df.iterrows():
-        cle = (row["atc_1"], row["atc_2"])
+        cle = tuple(sorted((str(row["atc_1"]).strip(), str(row["atc_2"]).strip())))
         resultat[cle] = {
             "titre": LIBELLES_GRAVITE.get(row["gravite"], "[INTERACTION]"),
             "desc": str(row["description"])[:250],
@@ -144,7 +153,7 @@ def detecter_surdosages(achats):
     deja_signale = set()
 
     for jour in pd.date_range(start=date_min, end=date_max):
-        actifs = df[(df["date_debut_reel"] <= jour) & (df["date_fin_reel"] >= jour)]
+        actifs = df[(df["date_debut_reel"] <= jour) & (jour < df["date_fin_reel"])]
         for atc, sous_groupe in actifs.groupby("code_atc"):
             if atc not in DOSES_MAX_JOURNALIERES:
                 continue
@@ -196,7 +205,7 @@ def detecter_doublons_et_interactions(achats):
             if not atc1 or not atc2 or "INCONNU" in atc1 or "INCONNU" in atc2 or atc1 == atc2:
                 continue
 
-            overlap = max(a1["date_debut_reel"], a2["date_debut_reel"]) <= \
+            overlap = max(a1["date_debut_reel"], a2["date_debut_reel"]) < \
                       min(a1["date_fin_reel"], a2["date_fin_reel"])
             if not overlap:
                 continue
@@ -222,6 +231,7 @@ def detecter_doublons_et_interactions(achats):
                         "atc1": atc1, "atc2": atc2,
                         "nom1": a1["medicament_nom"], "nom2": a2["medicament_nom"],
                         "titre": info["titre"], "desc": info["desc"],
+                        "gravite": info["gravite"], "source": "ANSM",
                     })
                     alertes_danger_emises.add(paire_danger)
 

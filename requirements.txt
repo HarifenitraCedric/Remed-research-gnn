@@ -1,0 +1,11 @@
+# Dépendances du pipeline de recherche REMED.
+# PyTorch peut être installé séparément selon CPU/CUDA ; les versions déjà
+# utilisées dans l'environnement de référence sont conservées dans le venv.
+numpy>=2.0
+torch>=2.6
+pandas>=2.2
+scikit-learn>=1.5
+torch-geometric>=2.6
+fastapi>=0.115
+uvicorn[standard]>=0.34
+pydantic>=2.0

@@ -1,4 +1,7 @@
 {
+  "_status": "historique_non_canonique",
+  "_canonical_report": "05_api_deploiement/evaluation_gnn.json",
+  "_note": "Résultats historiques conservés. Le rapport courant est dans 05_api_deploiement/evaluation_gnn.json (version 2026-gnn-validation-v3).",
   "n_seeds": 10,
   "classes": [
     "a_prendre_en_compte",

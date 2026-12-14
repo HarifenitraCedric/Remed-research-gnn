@@ -1,0 +1,16 @@
+{
+  "full_graph_each_request": {
+    "median_ms": 2.0828695,
+    "min_ms": 1.849364
+  },
+  "cached_embeddings": {
+    "median_ms": 0.1615785,
+    "min_ms": 0.143209
+  },
+  "pairs": 45,
+  "repeats": 100,
+  "threads": 1,
+  "device": "cpu",
+  "scope": "calcul neuronal uniquement, hors HTTP et s\u00e9rialisation",
+  "speedup": 12.890758980928775
+}
